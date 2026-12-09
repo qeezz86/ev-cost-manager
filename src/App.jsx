@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 const STORAGE_KEY = "ev-cost-manager-data-v2";
+const RECORD_TYPES = {
+  charging: "충전",
+  wash: "세차",
+  consumables: "소모품",
+  maintenance: "정비",
+};
+
 const APP_VERSION = "Version 1.3";
 
 const initialData = {
@@ -174,6 +181,10 @@ function NumericField({ label, value, placeholder, onOpen }) {
 }
 
 export default function App() {
+  const [page, setPage] = useState("home");
+  const [recentDetail, setRecentDetail] = useState(null);
+  const [entryType, setEntryType] = useState(null);
+  const [entryError, setEntryError] = useState("");
   const [activeTab, setActiveTab] = useState("charging");
   const [data, setData] = useState(initialData);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -651,9 +662,46 @@ export default function App() {
     setStatusMessage("기본 예시 데이터로 초기화했습니다.");
   };
 
+  const recentRecords = sortByDateDesc(
+    Object.keys(RECORD_TYPES).flatMap((type) => data[type].map((item) => ({ ...item, type })))
+  ).slice(0, 3);
+  const monthChargingCount = data.charging.filter(
+    (item) => getMonthKey(item.date) === currentMonthStats.label
+  ).length;
+
+  const openEntry = (type) => {
+    const now = new Date();
+    const date = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0"),
+    ].join("-");
+    const latestCharge = sortedCharging[0];
+    setChargingForm({
+      date, cost: "", kwh: "", note: "",
+      brand: String(latestCharge?.brand || ""),
+      speed: latestCharge?.speed || "",
+    });
+    setWashForm({ date, cost: "" });
+    setConsumableForm({ date, cost: "", item: "" });
+    setMaintenanceForm({ date, cost: "", item: "" });
+    setEntryError("");
+    setEntryType(type);
+  };
+
+  const finishEntry = () => {
+    setStatusMessage(`${RECORD_TYPES[entryType]} 기록을 저장했습니다.`);
+    setEntryType(null);
+  };
+
+  const isPositiveNumber = (value) => Number.isFinite(Number(value)) && Number(value) > 0;
+
   const submitCharging = () => {
     const trimmedBrand = chargingForm.brand.trim();
-    if (!chargingForm.date || !chargingForm.cost || !chargingForm.kwh || !trimmedBrand) return;
+    if (!chargingForm.date || !isPositiveNumber(chargingForm.cost) || !isPositiveNumber(chargingForm.kwh) || !trimmedBrand) {
+      setEntryError("날짜, 금액, 충전량, 브랜드를 확인해 주세요.");
+      return;
+    }
 
     addItem("charging", {
       date: chargingForm.date,
@@ -664,29 +712,28 @@ export default function App() {
       note: chargingForm.note.trim(),
     });
 
-    setChargingForm({
-      date: "",
-      cost: "",
-      kwh: "",
-      brand: "",
-      speed: "",
-      note: "",
-    });
+    finishEntry();
   };
 
   const submitWash = () => {
-    if (!washForm.date || !washForm.cost) return;
+    if (!washForm.date || !isPositiveNumber(washForm.cost)) {
+      setEntryError("날짜와 금액을 확인해 주세요.");
+      return;
+    }
 
     addItem("wash", {
       date: washForm.date,
       cost: Number(washForm.cost),
     });
 
-    setWashForm({ date: "", cost: "" });
+    finishEntry();
   };
 
   const submitConsumable = () => {
-    if (!consumableForm.date || !consumableForm.cost || !consumableForm.item) return;
+    if (!consumableForm.date || !isPositiveNumber(consumableForm.cost) || !consumableForm.item.trim()) {
+      setEntryError("날짜, 금액, 소모품 내역을 확인해 주세요.");
+      return;
+    }
 
     addItem("consumables", {
       date: consumableForm.date,
@@ -694,11 +741,14 @@ export default function App() {
       item: consumableForm.item,
     });
 
-    setConsumableForm({ date: "", cost: "", item: "" });
+    finishEntry();
   };
 
   const submitMaintenance = () => {
-    if (!maintenanceForm.date || !maintenanceForm.cost || !maintenanceForm.item) return;
+    if (!maintenanceForm.date || !isPositiveNumber(maintenanceForm.cost) || !maintenanceForm.item.trim()) {
+      setEntryError("날짜, 금액, 정비 내역을 확인해 주세요.");
+      return;
+    }
 
     addItem("maintenance", {
       date: maintenanceForm.date,
@@ -706,71 +756,72 @@ export default function App() {
       item: maintenanceForm.item,
     });
 
-    setMaintenanceForm({ date: "", cost: "", item: "" });
+    finishEntry();
   };
 
-  const renderCharging = () => (
-    <div className="content-grid">
-      <div className="card">
-        <h3>전기충전 등록</h3>
-        <div className="form-grid">
-          <input type="date" value={chargingForm.date} onChange={(e) => setChargingForm({ ...chargingForm, date: e.target.value })} />
-          <NumericField
-            label="충전 요금"
-            value={chargingForm.cost ? `${chargingForm.cost}元` : ""}
-            placeholder="숫자 키패드로 입력"
-            onOpen={() => openNumericPad({ section: "chargingForm", field: "cost", title: "충전 요금 입력", value: chargingForm.cost })}
-          />
-          <NumericField
-            label="충전 kWh"
-            value={chargingForm.kwh ? `${chargingForm.kwh} kWh` : ""}
-            placeholder="숫자 키패드로 입력"
-            onOpen={() => openNumericPad({ section: "chargingForm", field: "kwh", title: "충전량 입력", value: chargingForm.kwh })}
-          />
+  const renderChargingForm = () => (
+    <div className="form-grid entry-fields">
+      <input aria-label="날짜" type="date" value={chargingForm.date} onChange={(e) => setChargingForm({ ...chargingForm, date: e.target.value })} />
+      <NumericField
+        label="충전 요금"
+        value={chargingForm.cost ? `${chargingForm.cost}元` : ""}
+        placeholder="숫자 키패드로 입력"
+        onOpen={() => openNumericPad({ section: "chargingForm", field: "cost", title: "충전 요금 입력", value: chargingForm.cost })}
+      />
+      <NumericField
+        label="충전 kWh"
+        value={chargingForm.kwh ? `${chargingForm.kwh} kWh` : ""}
+        placeholder="숫자 키패드로 입력"
+        onOpen={() => openNumericPad({ section: "chargingForm", field: "kwh", title: "충전량 입력", value: chargingForm.kwh })}
+      />
 
-          <div className="brand-row">
-            <input
-              placeholder="충전 brand 신규 입력"
-              value={chargingForm.brand}
-              onChange={(e) => setChargingForm({ ...chargingForm, brand: e.target.value })}
-            />
-            <select
-              value=""
-              onChange={(e) => {
-                if (!e.target.value) return;
-                setChargingForm({ ...chargingForm, brand: e.target.value });
-              }}
+      <div className="brand-row">
+        <input
+          aria-label="충전 브랜드" placeholder="브랜드 입력"
+          value={chargingForm.brand}
+          onChange={(e) => setChargingForm({ ...chargingForm, brand: e.target.value })}
+        />
+        <select
+          aria-label="기존 충전 브랜드"
+          value=""
+          onChange={(e) => {
+            if (!e.target.value) return;
+            setChargingForm({ ...chargingForm, brand: e.target.value });
+          }}
+        >
+          <option value="">기존 브랜드 선택</option>
+          {chargingBrandOptions.map((brand) => (
+            <option key={brand} value={brand}>
+              {brand}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <div className="field-label">충전 속도</div>
+        <div className="choice-row">
+          {["고속", "저속"].map((speed) => (
+            <button
+              key={speed}
+              type="button"
+              aria-pressed={chargingForm.speed === speed}
+              className={chargingForm.speed === speed ? "choice-btn active" : "choice-btn"}
+              onClick={() => setChargingForm({ ...chargingForm, speed })}
             >
-              <option value="">기존 brand 선택</option>
-              {chargingBrandOptions.map((brand) => (
-                <option key={brand} value={brand}>
-                  {brand}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <div className="field-label">충전 속도</div>
-            <div className="choice-row">
-              {["고속", "저속"].map((speed) => (
-                <button
-                  key={speed}
-                  type="button"
-                  className={chargingForm.speed === speed ? "choice-btn active" : "choice-btn"}
-                  onClick={() => setChargingForm({ ...chargingForm, speed })}
-                >
-                  {speed}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <input placeholder="비고" value={chargingForm.note} onChange={(e) => setChargingForm({ ...chargingForm, note: e.target.value })} />
-          <button className="primary-btn" onClick={submitCharging}>등록</button>
+              {speed}
+            </button>
+          ))}
         </div>
       </div>
 
+      <input placeholder="비고" value={chargingForm.note} onChange={(e) => setChargingForm({ ...chargingForm, note: e.target.value })} />
+      <button className="primary-btn" onClick={submitCharging}>저장</button>
+    </div>
+  );
+
+  const renderCharging = () => (
+    <div className="content-grid">
       <div className="card">
         <SectionHeader
           title="전기충전 리스트"
@@ -844,22 +895,21 @@ export default function App() {
     </div>
   );
 
+  const renderWashForm = () => (
+    <div className="form-grid entry-fields">
+      <input aria-label="날짜" type="date" value={washForm.date} onChange={(e) => setWashForm({ ...washForm, date: e.target.value })} />
+      <NumericField
+        label="세차 요금"
+        value={washForm.cost ? `${washForm.cost}元` : ""}
+        placeholder="숫자 키패드로 입력"
+        onOpen={() => openNumericPad({ section: "washForm", field: "cost", title: "세차 요금 입력", value: washForm.cost })}
+      />
+      <button className="primary-btn" onClick={submitWash}>저장</button>
+    </div>
+  );
+
   const renderWash = () => (
     <div className="content-grid">
-      <div className="card">
-        <h3>세차 등록</h3>
-        <div className="form-grid">
-          <input type="date" value={washForm.date} onChange={(e) => setWashForm({ ...washForm, date: e.target.value })} />
-          <NumericField
-            label="세차 요금"
-            value={washForm.cost ? `${washForm.cost}元` : ""}
-            placeholder="숫자 키패드로 입력"
-            onOpen={() => openNumericPad({ section: "washForm", field: "cost", title: "세차 요금 입력", value: washForm.cost })}
-          />
-          <button className="primary-btn" onClick={submitWash}>등록</button>
-        </div>
-      </div>
-
       <div className="card">
         <SectionHeader title="세차 리스트" description="날짜와 세차 비용을 기록합니다." />
         <div className="list-wrap">
@@ -884,23 +934,22 @@ export default function App() {
     </div>
   );
 
+  const renderConsumablesForm = () => (
+    <div className="form-grid entry-fields">
+      <input aria-label="날짜" type="date" value={consumableForm.date} onChange={(e) => setConsumableForm({ ...consumableForm, date: e.target.value })} />
+      <NumericField
+        label="요금"
+        value={consumableForm.cost ? `${consumableForm.cost}元` : ""}
+        placeholder="숫자 키패드로 입력"
+        onOpen={() => openNumericPad({ section: "consumableForm", field: "cost", title: "소모품 요금 입력", value: consumableForm.cost })}
+      />
+      <input placeholder="소모품 내역" value={consumableForm.item} onChange={(e) => setConsumableForm({ ...consumableForm, item: e.target.value })} />
+      <button className="primary-btn" onClick={submitConsumable}>저장</button>
+    </div>
+  );
+
   const renderConsumables = () => (
     <div className="content-grid">
-      <div className="card">
-        <h3>소모품 등록</h3>
-        <div className="form-grid">
-          <input type="date" value={consumableForm.date} onChange={(e) => setConsumableForm({ ...consumableForm, date: e.target.value })} />
-          <NumericField
-            label="요금"
-            value={consumableForm.cost ? `${consumableForm.cost}元` : ""}
-            placeholder="숫자 키패드로 입력"
-            onOpen={() => openNumericPad({ section: "consumableForm", field: "cost", title: "소모품 요금 입력", value: consumableForm.cost })}
-          />
-          <input placeholder="소모품 내역" value={consumableForm.item} onChange={(e) => setConsumableForm({ ...consumableForm, item: e.target.value })} />
-          <button className="primary-btn" onClick={submitConsumable}>등록</button>
-        </div>
-      </div>
-
       <div className="card">
         <SectionHeader title="소모품 관리 리스트" description="날짜, 비용, 소모품 내역을 기록합니다." />
         <div className="list-wrap">
@@ -926,23 +975,22 @@ export default function App() {
     </div>
   );
 
+  const renderMaintenanceForm = () => (
+    <div className="form-grid entry-fields">
+      <input aria-label="날짜" type="date" value={maintenanceForm.date} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, date: e.target.value })} />
+      <NumericField
+        label="요금"
+        value={maintenanceForm.cost ? `${maintenanceForm.cost}元` : ""}
+        placeholder="숫자 키패드로 입력"
+        onOpen={() => openNumericPad({ section: "maintenanceForm", field: "cost", title: "정비 요금 입력", value: maintenanceForm.cost })}
+      />
+      <input placeholder="정비 내역" value={maintenanceForm.item} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, item: e.target.value })} />
+      <button className="primary-btn" onClick={submitMaintenance}>저장</button>
+    </div>
+  );
+
   const renderMaintenance = () => (
     <div className="content-grid">
-      <div className="card">
-        <h3>정비 등록</h3>
-        <div className="form-grid">
-          <input type="date" value={maintenanceForm.date} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, date: e.target.value })} />
-          <NumericField
-            label="요금"
-            value={maintenanceForm.cost ? `${maintenanceForm.cost}元` : ""}
-            placeholder="숫자 키패드로 입력"
-            onOpen={() => openNumericPad({ section: "maintenanceForm", field: "cost", title: "정비 요금 입력", value: maintenanceForm.cost })}
-          />
-          <input placeholder="정비 내역" value={maintenanceForm.item} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, item: e.target.value })} />
-          <button className="primary-btn" onClick={submitMaintenance}>등록</button>
-        </div>
-      </div>
-
       <div className="card">
         <SectionHeader title="정비 리스트" description="날짜, 비용, 정비 내역을 기록합니다." />
         <div className="list-wrap">
@@ -1127,47 +1175,79 @@ export default function App() {
   return (
     <div className="app">
       <div className="container">
-        <div className="hero card">
-          <div>
-            <h1>전기차 소모 비용 정리 앱</h1>
-            <p className="muted">
-              전기충전, 세차, 소모품 관리, 정비 내역을 대분류별로 기록하고 비용을 한눈에 확인할 수 있습니다.
-            </p>
-            <div className="badge-row">
-              <span className="badge">브라우저 로컬 저장 활성화</span>
-              <span className="badge">
-                {isStandalone ? "홈 화면 앱 모드 실행 중" : "Safari 홈 화면 추가 사용 권장"}
-              </span>
-            </div>
-          </div>
-          <div className="total-box">
-            <div className="muted">총 누적 비용</div>
-            <div className="grand-total">{formatCurrency(totals.grandTotal)}</div>
-          </div>
-        </div>
+        <header className="app-header">
+          <h1>EV 비용 관리</h1>
+        </header>
 
-        <div className="stats-grid">
+        {page === "home" && (
+          <section className="home-screen" aria-label="홈">
+            <section className="charge-summary" aria-label="이번 달 충전비">
+              <div>이번 달 충전비</div>
+              <strong>{formatCurrency(currentMonthStats.chargingCost)}</strong>
+              <div>{formatNumber(currentMonthStats.chargingKwh)} kWh · {monthChargingCount}회 충전</div>
+            </section>
+
+            <button className="primary-btn quick-charge" onClick={() => openEntry("charging")}>
+              ＋ 충전 기록
+            </button>
+            <div className="quick-actions">
+              {Object.entries(RECORD_TYPES).slice(1).map(([type, label]) => (
+                <button key={type} className="secondary-btn" onClick={() => openEntry(type)}>{label}</button>
+              ))}
+            </div>
+
+            <section className="recent-records" aria-labelledby="recent-records-title">
+              <h2 id="recent-records-title">최근 기록</h2>
+              {recentRecords.length === 0 && <EmptyState text="등록된 기록이 없습니다." />}
+              {recentRecords.map((item) => (
+                <button type="button" className="recent-record" key={`${item.type}-${item.id}`}
+                  aria-haspopup="dialog" onClick={() => setRecentDetail(item)}>
+                  <span>
+                    <strong>{item.type === "charging" && item.brand ? `${item.brand} 충전` : RECORD_TYPES[item.type]}</strong>
+                    <span className="muted recent-record-meta">
+                      {item.date}{item.type === "charging" && ` · ${formatNumber(item.kwh)} kWh`}
+                    </span>
+                  </span>
+                  <strong>{formatCurrency(item.cost)}</strong>
+                </button>
+              ))}
+            </section>
+          </section>
+        )}
+
+        {page === "history" && (
+          <>
+            <div className="tabs" aria-label="기록 분류">
+              {Object.entries(RECORD_TYPES).map(([type, label]) => (
+                <button key={type} className={activeTab === type ? "tab active" : "tab"}
+                  aria-pressed={activeTab === type} onClick={() => setActiveTab(type)}>{label}</button>
+              ))}
+            </div>
+            <button className="secondary-btn history-add" onClick={() => openEntry(activeTab)}>
+              ＋ {RECORD_TYPES[activeTab]} 기록
+            </button>
+            {activeTab === "charging" && renderCharging()}
+            {activeTab === "wash" && renderWash()}
+            {activeTab === "consumables" && renderConsumables()}
+            {activeTab === "maintenance" && renderMaintenance()}
+          </>
+        )}
+
+        {page === "stats" && (
+          <>
+            <StatCard title="전체 누적 비용" value={formatCurrency(totals.grandTotal)} />
+            <div className="stats-grid">
           <StatCard title="전기충전 비용" value={formatCurrency(totals.chargingCost)} sub={`총 ${formatNumber(totals.chargingKwh)} kWh`} />
           <StatCard title="세차 비용" value={formatCurrency(totals.washCost)} sub={`${data.wash.length}건`} />
           <StatCard title="소모품 비용" value={formatCurrency(totals.consumablesCost)} sub={`${data.consumables.length}건`} />
           <StatCard title="정비 비용" value={formatCurrency(totals.maintenanceCost)} sub={`${data.maintenance.length}건`} />
         </div>
+            {renderStats()}
+          </>
+        )}
 
-        <div className="tabs">
-          <button className={activeTab === "charging" ? "tab active" : "tab"} onClick={() => setActiveTab("charging")}>전기충전</button>
-          <button className={activeTab === "wash" ? "tab active" : "tab"} onClick={() => setActiveTab("wash")}>세차</button>
-          <button className={activeTab === "consumables" ? "tab active" : "tab"} onClick={() => setActiveTab("consumables")}>소모품 관리</button>
-          <button className={activeTab === "maintenance" ? "tab active" : "tab"} onClick={() => setActiveTab("maintenance")}>정비</button>
-          <button className={activeTab === "stats" ? "tab active" : "tab"} onClick={() => setActiveTab("stats")}>통계</button>
-        </div>
-
-        {activeTab === "charging" && renderCharging()}
-        {activeTab === "wash" && renderWash()}
-        {activeTab === "consumables" && renderConsumables()}
-        {activeTab === "maintenance" && renderMaintenance()}
-        {activeTab === "stats" && renderStats()}
-
-        <div className="card">
+        <details className="card backup-panel">
+          <summary>백업 및 데이터 관리</summary>
           <div className="backup-header">
             <div>
               <h3 style={{ marginTop: 0 }}>백업 및 아이폰 사용</h3>
@@ -1191,7 +1271,7 @@ export default function App() {
 
           <div className="info-grid">
             <div className="info-box">
-              <strong>iPhone 사용 방법</strong>
+              <strong>{isStandalone ? "홈 화면 앱 모드" : "iPhone 사용 방법"}</strong>
               <div className="muted" style={{ marginTop: 8 }}>
                 Safari에서 열기 → 공유 버튼 → 홈 화면에 추가 → 홈 화면 아이콘으로 실행
               </div>
@@ -1204,10 +1284,74 @@ export default function App() {
             </div>
           </div>
 
-          {statusMessage ? <div className="status">{statusMessage}</div> : null}
-        </div>
+        </details>
 
+        {statusMessage && <div className="status" role="status">{statusMessage}</div>}
         <div className="version-text">{APP_VERSION}</div>
+
+        <nav className="bottom-nav" aria-label="주 메뉴">
+          {Object.entries({ home: "홈", history: "내역", stats: "통계" }).map(([key, label]) => (
+            <button key={key} type="button" aria-current={page === key ? "page" : undefined}
+              onClick={() => {
+                setPage(key);
+                window.scrollTo(0, 0);
+              }}>{label}</button>
+          ))}
+        </nav>
+
+        {entryType && (
+          <div className="modal-overlay entry-overlay" onClick={() => setEntryType(null)}>
+            <section className="card entry-sheet" role="dialog" aria-modal="true" aria-labelledby="entry-title"
+              onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
+                if (event.key === "Escape") setEntryType(null);
+              }}>
+              <div className="sheet-handle" aria-hidden="true" />
+              <div className="entry-heading">
+                <h2 id="entry-title">{RECORD_TYPES[entryType]} 기록</h2>
+                <button className="secondary-btn" autoFocus onClick={() => setEntryType(null)}>닫기</button>
+              </div>
+              {entryType === "charging" && renderChargingForm()}
+              {entryType === "wash" && renderWashForm()}
+              {entryType === "consumables" && renderConsumablesForm()}
+              {entryType === "maintenance" && renderMaintenanceForm()}
+              {entryError && <p className="entry-error" role="alert">{entryError}</p>}
+            </section>
+          </div>
+        )}
+
+        {recentDetail && (
+          <div className="modal-overlay entry-overlay" onClick={() => setRecentDetail(null)}>
+            <section className="card entry-sheet" role="dialog" aria-modal="true" aria-labelledby="recent-detail-title"
+              onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
+                if (event.key === "Escape") setRecentDetail(null);
+              }}>
+              <div className="sheet-handle" aria-hidden="true" />
+              <div className="entry-heading">
+                <h2 id="recent-detail-title">{RECORD_TYPES[recentDetail.type]} 상세</h2>
+                <button type="button" className="secondary-btn" autoFocus onClick={() => setRecentDetail(null)}>닫기</button>
+              </div>
+              <dl className="recent-detail-fields">
+                <div><dt>날짜</dt><dd>{recentDetail.date}</dd></div>
+                <div><dt>금액</dt><dd>{formatCurrency(recentDetail.cost)}</dd></div>
+                {recentDetail.type === "charging" && (
+                  <>
+                    <div><dt>충전량</dt><dd>{formatNumber(recentDetail.kwh)} kWh</dd></div>
+                    <div><dt>브랜드</dt><dd>{recentDetail.brand || "—"}</dd></div>
+                    <div><dt>충전 속도</dt><dd>{recentDetail.speed || "—"}</dd></div>
+                    <div><dt>메모</dt><dd>{recentDetail.note || "—"}</dd></div>
+                  </>
+                )}
+                {recentDetail.item && <div><dt>내역</dt><dd>{recentDetail.item}</dd></div>}
+              </dl>
+              <div className="detail-action-row">
+                <button type="button" className="secondary-btn" onClick={() => {
+                  startEditItem(recentDetail.type, recentDetail, RECORD_TYPES[recentDetail.type]);
+                  setRecentDetail(null);
+                }}>수정</button>
+              </div>
+            </section>
+          </div>
+        )}
 
         {deleteTarget ? (
           <div className="modal-overlay" onClick={cancelDeleteItem}>
