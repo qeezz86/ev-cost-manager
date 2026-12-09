@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 const STORAGE_KEY = "ev-cost-manager-data-v2";
 const RECORD_TYPES = {
@@ -69,6 +69,14 @@ function formatNumber(value) {
 
 function getYear(dateString) {
   return (dateString || "").slice(0, 4);
+}
+
+function getLocalDateKey(date = new Date()) {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
 }
 
 function getMonthKey(dateString) {
@@ -171,7 +179,10 @@ function EmptyState({ text }) {
 
 function NumericField({ label, value, placeholder, onOpen }) {
   return (
-    <button type="button" className="numeric-trigger" onClick={onOpen}>
+    <button type="button" className="numeric-trigger" onClick={(event) => {
+      event.currentTarget.focus();
+      onOpen();
+    }}>
       <span className="numeric-trigger-label">{label}</span>
       <span className={value ? "numeric-trigger-value" : "numeric-trigger-placeholder"}>
         {value || placeholder}
@@ -223,6 +234,56 @@ export default function App() {
     cost: "",
     item: "",
   });
+
+  const focusState = useRef({});
+  const activeDialog = entryType ? "entry" : recentDetail ? "record" : editTarget ? "edit" : deleteTarget ? "delete" : null;
+  const keypadOpen = numericPad.open;
+
+  useLayoutEffect(() => {
+    const focus = focusState.current;
+    const dialog = document.querySelector(`[data-dialog="${activeDialog}"]`);
+    const keypad = document.querySelector('[data-dialog="keypad"]');
+    const top = keypad || dialog;
+    const controls = () => [...top.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled)")];
+
+    if (dialog && !focus.dialog) focus.opener = document.activeElement;
+    if (keypad && !focus.keypadOpener) {
+      focus.keypadOpener = document.activeElement;
+      controls()[0]?.focus();
+    } else if (!keypad && focus.keypadOpener) {
+      focus.keypadOpener.focus();
+      focus.keypadOpener = null;
+    }
+
+    if (!dialog && focus.dialog) {
+      focus.opener?.focus();
+      focus.opener = null;
+    } else if (dialog && dialog !== focus.dialog && !keypad) {
+      controls()[0]?.focus();
+    }
+    focus.dialog = dialog;
+    if (!top) return;
+
+    const keepFocusInside = (event) => {
+      if (!top.contains(event.target)) controls()[0]?.focus();
+    };
+    const wrapTab = (event) => {
+      if (event.key !== "Tab") return;
+      const items = controls();
+      const first = items[0];
+      const last = items.at(-1);
+      if (first && document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener("focusin", keepFocusInside);
+    document.addEventListener("keydown", wrapTab);
+    return () => {
+      document.removeEventListener("focusin", keepFocusInside);
+      document.removeEventListener("keydown", wrapTab);
+    };
+  }, [activeDialog, keypadOpen]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(STORAGE_KEY);
@@ -370,8 +431,9 @@ export default function App() {
     return Object.values(buckets).sort((a, b) => b.label.localeCompare(a.label));
   }, [data, selectedStatsYear]);
 
-  const currentMonthKey = new Date().toISOString().slice(0, 7);
-  const currentYearKey = new Date().toISOString().slice(0, 4);
+  const today = getLocalDateKey();
+  const currentMonthKey = getMonthKey(today);
+  const currentYearKey = getYear(today);
 
   const currentMonthStats = useMemo(() => {
     return monthlyStats.find((item) => item.label === currentMonthKey) || createEmptyStatsBucket(currentMonthKey);
@@ -669,13 +731,9 @@ export default function App() {
     (item) => getMonthKey(item.date) === currentMonthStats.label
   ).length;
 
-  const openEntry = (type) => {
-    const now = new Date();
-    const date = [
-      now.getFullYear(),
-      String(now.getMonth() + 1).padStart(2, "0"),
-      String(now.getDate()).padStart(2, "0"),
-    ].join("-");
+  const openEntry = (type, event) => {
+    event.currentTarget.focus();
+    const date = getLocalDateKey();
     const latestCharge = sortedCharging[0];
     setChargingForm({
       date, cost: "", kwh: "", note: "",
@@ -1187,12 +1245,12 @@ export default function App() {
               <div>{formatNumber(currentMonthStats.chargingKwh)} kWh · {monthChargingCount}회 충전</div>
             </section>
 
-            <button className="primary-btn quick-charge" onClick={() => openEntry("charging")}>
+            <button className="primary-btn quick-charge" onClick={(event) => openEntry("charging", event)}>
               ＋ 충전 기록
             </button>
             <div className="quick-actions">
               {Object.entries(RECORD_TYPES).slice(1).map(([type, label]) => (
-                <button key={type} className="secondary-btn" onClick={() => openEntry(type)}>{label}</button>
+                <button key={type} className="secondary-btn" onClick={(event) => openEntry(type, event)}>{label}</button>
               ))}
             </div>
 
@@ -1201,7 +1259,10 @@ export default function App() {
               {recentRecords.length === 0 && <EmptyState text="등록된 기록이 없습니다." />}
               {recentRecords.map((item) => (
                 <button type="button" className="recent-record" key={`${item.type}-${item.id}`}
-                  aria-haspopup="dialog" onClick={() => setRecentDetail(item)}>
+                  aria-haspopup="dialog" onClick={(event) => {
+                    event.currentTarget.focus();
+                    setRecentDetail(item);
+                  }}>
                   <span>
                     <strong>{item.type === "charging" && item.brand ? `${item.brand} 충전` : RECORD_TYPES[item.type]}</strong>
                     <span className="muted recent-record-meta">
@@ -1223,7 +1284,7 @@ export default function App() {
                   aria-pressed={activeTab === type} onClick={() => setActiveTab(type)}>{label}</button>
               ))}
             </div>
-            <button className="secondary-btn history-add" onClick={() => openEntry(activeTab)}>
+            <button className="secondary-btn history-add" onClick={(event) => openEntry(activeTab, event)}>
               ＋ {RECORD_TYPES[activeTab]} 기록
             </button>
             {activeTab === "charging" && renderCharging()}
@@ -1301,14 +1362,14 @@ export default function App() {
 
         {entryType && (
           <div className="modal-overlay entry-overlay" onClick={() => setEntryType(null)}>
-            <section className="card entry-sheet" role="dialog" aria-modal="true" aria-labelledby="entry-title"
+            <section className="card entry-sheet" data-dialog="entry" role="dialog" aria-modal={!keypadOpen} aria-labelledby="entry-title"
               onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
                 if (event.key === "Escape") setEntryType(null);
               }}>
               <div className="sheet-handle" aria-hidden="true" />
               <div className="entry-heading">
                 <h2 id="entry-title">{RECORD_TYPES[entryType]} 기록</h2>
-                <button className="secondary-btn" autoFocus onClick={() => setEntryType(null)}>닫기</button>
+                <button className="secondary-btn" onClick={() => setEntryType(null)}>닫기</button>
               </div>
               {entryType === "charging" && renderChargingForm()}
               {entryType === "wash" && renderWashForm()}
@@ -1321,14 +1382,14 @@ export default function App() {
 
         {recentDetail && (
           <div className="modal-overlay entry-overlay" onClick={() => setRecentDetail(null)}>
-            <section className="card entry-sheet" role="dialog" aria-modal="true" aria-labelledby="recent-detail-title"
+            <section className="card entry-sheet" data-dialog="record" role="dialog" aria-modal="true" aria-labelledby="recent-detail-title"
               onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
                 if (event.key === "Escape") setRecentDetail(null);
               }}>
               <div className="sheet-handle" aria-hidden="true" />
               <div className="entry-heading">
                 <h2 id="recent-detail-title">{RECORD_TYPES[recentDetail.type]} 상세</h2>
-                <button type="button" className="secondary-btn" autoFocus onClick={() => setRecentDetail(null)}>닫기</button>
+                <button type="button" className="secondary-btn" onClick={() => setRecentDetail(null)}>닫기</button>
               </div>
               <dl className="recent-detail-fields">
                 <div><dt>날짜</dt><dd>{recentDetail.date}</dd></div>
@@ -1355,7 +1416,7 @@ export default function App() {
 
         {deleteTarget ? (
           <div className="modal-overlay" onClick={cancelDeleteItem}>
-            <div className="confirm-modal card" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-modal card" data-dialog="delete" onClick={(e) => e.stopPropagation()}>
               <h3 style={{ marginTop: 0, marginBottom: 8 }}>삭제 확인</h3>
               <div className="muted">선택한 {deleteTarget.label} 내역을 삭제할까요?</div>
               <div className="modal-button-row">
@@ -1368,7 +1429,8 @@ export default function App() {
 
         {numericPad.open ? (
           <div className="modal-overlay modal-overlay-top" onClick={closeNumericPad}>
-            <div className="confirm-modal card" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-modal card" data-dialog="keypad" role="dialog" aria-modal="true" aria-label={numericPad.title}
+              onKeyDown={(event) => { if (event.key === "Escape") closeNumericPad(); }} onClick={(e) => e.stopPropagation()}>
               <h3 style={{ marginTop: 0, marginBottom: 8 }}>{numericPad.title}</h3>
               <div className="keypad-display">{numericPad.value || "0"}</div>
               <div className="keypad-grid">
@@ -1394,7 +1456,7 @@ export default function App() {
 
         {editTarget && editForm ? (
           <div className="modal-overlay" onClick={closeEditModal}>
-            <div className="confirm-modal card edit-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-modal card edit-modal" data-dialog="edit" onClick={(e) => e.stopPropagation()}>
               <h3 style={{ marginTop: 0, marginBottom: 12 }}>{editTarget.label} 내역 수정</h3>
               <div className="form-grid">
                 <input type="date" value={editForm.date || ""} onChange={(e) => setEditForm((prev) => ({ ...prev, date: e.target.value }))} />
